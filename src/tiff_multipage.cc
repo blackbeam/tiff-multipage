@@ -1,92 +1,115 @@
 // Copyright (c) 2015 Anatoly Ikorsky
 
-// Permission is hereby granted, free of charge, to any person obtaining a
-// copy of this software and associated documentation files (the "Software"),
-// to deal in the Software without restriction, including without limitation
-// the rights to use, copy, modify, merge, publish, distribute, sublicense,
-// and/or sell copies of the Software, and to permit persons to whom the
-// Software is furnished to do so, subject to the following conditions:
-
-// The above copyright notice and this permission notice shall be included in
-// all copies or substantial portions of the Software.
-
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-// FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-// DEALINGS IN THE SOFTWARE.
-
 #include "tiff_multipage.h"
 
-const char * join(const std::string & output_name, const std::vector<std::string> & input_names) {
-    uint16_t page_number = 0;
-    TIFF * output = TIFFOpen(output_name.c_str(), "w");
-    if (output == NULL) {
-        return "Could not open output file";
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <tiffio.h>
+
+namespace {
+
+using TiffHandle = std::unique_ptr<TIFF, decltype(&TIFFClose)>;
+
+bool SetRequiredFields(TIFF* output,
+                       uint32_t width,
+                       uint32_t length,
+                       uint16_t bits_per_sample,
+                       uint16_t samples_per_pixel,
+                       uint16_t planar_config,
+                       uint16_t photometric,
+                       uint16_t orientation,
+                       uint32_t page_number) {
+    return TIFFSetField(output, TIFFTAG_COMPRESSION, COMPRESSION_LZW) == 1 &&
+           TIFFSetField(output, TIFFTAG_IMAGEWIDTH, width) == 1 &&
+           TIFFSetField(output, TIFFTAG_IMAGELENGTH, length) == 1 &&
+           TIFFSetField(output, TIFFTAG_BITSPERSAMPLE, bits_per_sample) == 1 &&
+           TIFFSetField(output, TIFFTAG_SAMPLESPERPIXEL, samples_per_pixel) == 1 &&
+           TIFFSetField(output, TIFFTAG_PLANARCONFIG, planar_config) == 1 &&
+           TIFFSetField(output, TIFFTAG_PHOTOMETRIC, photometric) == 1 &&
+           TIFFSetField(output, TIFFTAG_ORIENTATION, orientation) == 1 &&
+           TIFFSetField(output, TIFFTAG_SUBFILETYPE, FILETYPE_PAGE) == 1 &&
+           TIFFSetField(output, TIFFTAG_PAGENUMBER, page_number, page_number + 1) == 1;
+}
+
+}  // namespace
+
+std::string JoinTiff(const std::string& output_name,
+                     const std::vector<std::string>& input_names) {
+    TiffHandle output(TIFFOpen(output_name.c_str(), "w"), &TIFFClose);
+    if (!output) {
+        return "Could not open output file: " + output_name;
     }
 
-    for (std::vector<std::string>::const_iterator it = input_names.begin(); it != input_names.end(); ++it) {
-        TIFF * input = TIFFOpen(it->c_str(), "r");
-        if (input == NULL) {
-            TIFFClose(output);
-            return "Could not open input file";
+    uint32_t page_number = 0;
+    for (const std::string& input_name : input_names) {
+        TiffHandle input(TIFFOpen(input_name.c_str(), "r"), &TIFFClose);
+        if (!input) {
+            return "Could not open input file: " + input_name;
         }
 
         do {
-            uint32_t imageWidth, imageLength;
-            uint16_t bitsPerSample, samplesPerPixel, planarConfig, photometric, orientation;
-            int32_t scanlineSize;
-            tdata_t buf;
+            uint32_t width = 0;
+            uint32_t length = 0;
+            uint16_t bits_per_sample = 0;
+            uint16_t samples_per_pixel = 0;
+            uint16_t planar_config = 0;
+            uint16_t photometric = 0;
+            uint16_t orientation = 0;
 
-            TIFFGetField(input, TIFFTAG_IMAGEWIDTH, &imageWidth);
-            TIFFGetField(input, TIFFTAG_IMAGELENGTH, &imageLength);
-            TIFFGetField(input, TIFFTAG_BITSPERSAMPLE, &bitsPerSample);
-            TIFFGetField(input, TIFFTAG_SAMPLESPERPIXEL, &samplesPerPixel);
-            TIFFGetField(input, TIFFTAG_PLANARCONFIG, &planarConfig);
-            TIFFGetField(input, TIFFTAG_PHOTOMETRIC, &photometric);
-            TIFFGetFieldDefaulted(input, TIFFTAG_ORIENTATION, &orientation);
-            scanlineSize = TIFFScanlineSize(input);
+            if (TIFFGetField(input.get(), TIFFTAG_IMAGEWIDTH, &width) != 1 ||
+                TIFFGetField(input.get(), TIFFTAG_IMAGELENGTH, &length) != 1 ||
+                TIFFGetFieldDefaulted(input.get(), TIFFTAG_BITSPERSAMPLE,
+                                      &bits_per_sample) != 1 ||
+                TIFFGetFieldDefaulted(input.get(), TIFFTAG_SAMPLESPERPIXEL,
+                                      &samples_per_pixel) != 1 ||
+                TIFFGetFieldDefaulted(input.get(), TIFFTAG_PLANARCONFIG,
+                                      &planar_config) != 1 ||
+                TIFFGetFieldDefaulted(input.get(), TIFFTAG_PHOTOMETRIC,
+                                      &photometric) != 1 ||
+                TIFFGetFieldDefaulted(input.get(), TIFFTAG_ORIENTATION,
+                                      &orientation) != 1) {
+                return "Could not read required TIFF tags: " + input_name;
+            }
 
-            TIFFSetField(output, TIFFTAG_COMPRESSION, COMPRESSION_LZW);
-            TIFFSetField(output, TIFFTAG_IMAGEWIDTH, imageWidth);
-            TIFFSetField(output, TIFFTAG_IMAGELENGTH, imageLength);
-            TIFFSetField(output, TIFFTAG_BITSPERSAMPLE, bitsPerSample);
-            TIFFSetField(output, TIFFTAG_SAMPLESPERPIXEL, samplesPerPixel);
-            TIFFSetField(output, TIFFTAG_PLANARCONFIG, planarConfig);
-            TIFFSetField(output, TIFFTAG_PHOTOMETRIC, photometric);
-            TIFFSetField(output, TIFFTAG_ORIENTATION, orientation);
-            TIFFSetField(output, TIFFTAG_SUBFILETYPE, FILETYPE_PAGE);
-            TIFFSetField(output, TIFFTAG_PAGENUMBER, page_number, page_number + 1);
+            const tmsize_t scanline_size = TIFFScanlineSize(input.get());
+            if (scanline_size <= 0) {
+                return "Invalid TIFF scanline size: " + input_name;
+            }
+            if (!SetRequiredFields(output.get(), width, length, bits_per_sample,
+                                   samples_per_pixel, planar_config, photometric,
+                                   orientation, page_number)) {
+                return "Could not set TIFF tags for page " +
+                       std::to_string(page_number);
+            }
 
-            buf = _TIFFmalloc(scanlineSize);
-            if (planarConfig == PLANARCONFIG_CONTIG) {
-                for (uint32_t i = 0; i < imageLength; i++) {
-                    TIFFReadScanline(input, buf, i);
-                    TIFFWriteScanline(output, buf, i);
-                }
-            } else if (planarConfig == PLANARCONFIG_SEPARATE) {
-                for (uint16_t s = 0; s < samplesPerPixel; s++) {
-                    for (uint32_t i = 0; i < imageLength; i++) {
-                        TIFFReadScanline(input, buf, i, s);
-                        TIFFWriteScanline(output, buf, i, s);
+            std::unique_ptr<unsigned char, decltype(&_TIFFfree)> buffer(
+                static_cast<unsigned char*>(_TIFFmalloc(scanline_size)), &_TIFFfree);
+            if (!buffer) {
+                return "Could not allocate TIFF scanline buffer";
+            }
+
+            const uint16_t planes =
+                planar_config == PLANARCONFIG_SEPARATE ? samples_per_pixel : 1;
+            for (uint16_t plane = 0; plane < planes; ++plane) {
+                for (uint32_t row = 0; row < length; ++row) {
+                    if (TIFFReadScanline(input.get(), buffer.get(), row, plane) < 0) {
+                        return "Could not read scanline from: " + input_name;
+                    }
+                    if (TIFFWriteScanline(output.get(), buffer.get(), row, plane) < 0) {
+                        return "Could not write scanline for page " +
+                               std::to_string(page_number);
                     }
                 }
-                for (uint32_t i = 0; i < imageLength; i++) {
-                    TIFFReadScanline(input, buf, i, 0);
-                    TIFFWriteScanline(output, buf, i, 0);
-                }
             }
-            _TIFFfree(buf);
 
-            TIFFWriteDirectory(output);
-        } while (TIFFReadDirectory(input));
-
-        TIFFClose(input);
-        page_number++;
+            if (TIFFWriteDirectory(output.get()) != 1) {
+                return "Could not write TIFF directory for page " +
+                       std::to_string(page_number);
+            }
+            ++page_number;
+        } while (TIFFReadDirectory(input.get()) == 1);
     }
 
-    TIFFClose(output);
-    return NULL;
+    return "";
 }

@@ -1,109 +1,105 @@
 // Copyright (c) 2015 Anatoly Ikorsky
 
-// Permission is hereby granted, free of charge, to any person obtaining a
-// copy of this software and associated documentation files (the "Software"),
-// to deal in the Software without restriction, including without limitation
-// the rights to use, copy, modify, merge, publish, distribute, sublicense,
-// and/or sell copies of the Software, and to permit persons to whom the
-// Software is furnished to do so, subject to the following conditions:
-
-// The above copyright notice and this permission notice shall be included in
-// all copies or substantial portions of the Software.
-
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-// FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-// DEALINGS IN THE SOFTWARE.
-
-#include <nan.h>
+#include <napi.h>
+#include <string>
+#include <utility>
 #include <vector>
-#include "tiff_multipage.h"
 #include "async.h"
+#include "tiff_multipage.h"
 
-using Nan::AsyncWorker;
-using Nan::HandleScope;
-using Nan::Callback;
+namespace {
 
-using v8::Array;
-using v8::Function;
-using v8::Local;
-using v8::Value;
+Napi::Value ValidateArguments(const Napi::CallbackInfo& info,
+                              std::string& output,
+                              std::vector<std::string>& input) {
+    Napi::Env env = info.Env();
 
-class TiffMultipageWorker : public AsyncWorker
-{
-public:
-    TiffMultipageWorker(Callback *callback, std::string output, std::vector<std::string> input)
-        : AsyncWorker(callback), result(NULL), output(output), input(input) {}
-    ~TiffMultipageWorker() {}
-
-    void Execute() {
-        result = join(output, input);
+    if (info.Length() != 3) {
+        Napi::Error::New(env,
+            "Expected arguments: (\"output/file/name\", [\"file\", \"names\"], callback)")
+            .ThrowAsJavaScriptException();
+        return env.Null();
+    }
+    if (!info[0].IsString()) {
+        Napi::TypeError::New(env, "First argument is not a String")
+            .ThrowAsJavaScriptException();
+        return env.Null();
+    }
+    if (!info[1].IsArray()) {
+        Napi::TypeError::New(env, "Second argument is not an Array")
+            .ThrowAsJavaScriptException();
+        return env.Null();
+    }
+    if (!info[2].IsFunction()) {
+        Napi::TypeError::New(env, "Third argument is not a Function")
+            .ThrowAsJavaScriptException();
+        return env.Null();
     }
 
-    void HandleOKCallback() {
-        HandleScope scope;
+    output = info[0].As<Napi::String>().Utf8Value();
+    Napi::Array filenames = info[1].As<Napi::Array>();
+    if (filenames.Length() == 0) {
+        Napi::Error::New(env, "No input files").ThrowAsJavaScriptException();
+        return env.Null();
+    }
 
-        if (result == NULL) {
-            Local<Value> argv[] = {
-                Nan::Null(),
-                Nan::Null(),
-            };
-
-            callback->Call(2, argv);
-        } else {
-            Local<Value> argv[] = {
-                Nan::Error(result),
-                Nan::Null(),
-            };
-
-            callback->Call(2, argv);
+    input.reserve(filenames.Length());
+    for (uint32_t i = 0; i < filenames.Length(); ++i) {
+        Napi::Value name = filenames[i];
+        if (!name.IsString()) {
+            Napi::TypeError::New(env, "Non string found in input file names array")
+                .ThrowAsJavaScriptException();
+            return env.Null();
         }
+        input.push_back(name.As<Napi::String>().Utf8Value());
+    }
+
+    return env.Undefined();
+}
+
+class TiffMultipageWorker final : public Napi::AsyncWorker {
+public:
+    TiffMultipageWorker(Napi::Function callback,
+                        std::string output,
+                        std::vector<std::string> input)
+        : Napi::AsyncWorker(callback),
+          output_(std::move(output)),
+          input_(std::move(input)) {}
+
+protected:
+    void Execute() override {
+        result_ = JoinTiff(output_, input_);
+        if (!result_.empty()) {
+            SetError(result_);
+        }
+    }
+
+    void OnOK() override {
+        Callback().Call({Env().Null(), Env().Null()});
+    }
+
+    void OnError(const Napi::Error& error) override {
+        Callback().Call({error.Value(), Env().Null()});
     }
 
 private:
-    const char * result;
-    std::string output;
-    std::vector<std::string> input;
+    std::string output_;
+    std::vector<std::string> input_;
+    std::string result_;
 };
 
-NAN_METHOD(JoinAsync) {
-    if (info.Length() != 3) {
-        return Nan::ThrowError(
-            "Expected arguments: (\"output/file/name\", [\"file\", \"names\", \"to\", \"join\"])");
-    } else if (! info[0]->IsString()) {
-        return Nan::ThrowTypeError("First argument is not a String");
-    } else if (! info[1]->IsArray()) {
-        return Nan::ThrowTypeError("Second argument is not an Array");
-    } else if (! info[2]->IsFunction()) {
-        return Nan::ThrowTypeError("Third argument is not a Function");
+}  // namespace
+
+Napi::Value JoinAsync(const Napi::CallbackInfo& info) {
+    std::string output;
+    std::vector<std::string> input;
+    Napi::Value validated = ValidateArguments(info, output, input);
+    if (!validated.IsUndefined()) {
+        return validated;
     }
 
-    const Nan::Utf8String out_filename(info[0]);
-    std::string output(*out_filename, out_filename.length());
-
-    const Local<Array> in_filenames = info[1].As<Array>();
-    const uint32_t in_filenames_len = in_filenames->Length();
-
-    if (in_filenames_len == 0) {
-        return Nan::ThrowError("Non input files");
-    }
-
-    std::vector<std::string> input(in_filenames_len);
-
-    for (uint32_t i = 0; i < in_filenames_len; ++i)
-    {
-        Local<Value> name = Nan::Get(in_filenames, i).ToLocalChecked();
-        if (! name->IsString()) {
-            return Nan::ThrowTypeError("Non string found in input file names array");
-        }
-        Nan::Utf8String input_file_name(name);
-        input[i] = std::string(*input_file_name, input_file_name.length());
-    }
-
-    Callback *callback = new Callback(info[2].As<Function>());
-
-    AsyncQueueWorker(new TiffMultipageWorker(callback, output, input));
+    auto* worker = new TiffMultipageWorker(
+        info[2].As<Napi::Function>(), std::move(output), std::move(input));
+    worker->Queue();
+    return info.Env().Undefined();
 }

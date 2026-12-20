@@ -1,16 +1,23 @@
 {
-  "author": "AnatolyI <ai@rsl.ru>",
   "name": "tiff-multipage",
-  "license": "MIT",
+  "version": "0.3.0",
   "description": "Tool to merge multiple TIFF files into one",
-  "version": "0.2.0",
+  "author": "AnatolyI <ai@rsl.ru>",
+  "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git://github.com/blackbeam/tiff-multipage.git"
+    "url": "git+https://github.com/blackbeam/tiff-multipage.git"
   },
   "main": "./lib/tiff-multipage.js",
   "gypfile": true,
+  "scripts": {
+    "install": "node-gyp rebuild",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
   "dependencies": {
-    "nan": "^2"
+    "node-addon-api": "^8.9.2"
   }
 }
