@@ -16,6 +16,7 @@ bool SetRequiredFields(TIFF* output,
                        uint32_t length,
                        uint16_t bits_per_sample,
                        uint16_t samples_per_pixel,
+                       uint16_t sample_format,
                        uint16_t planar_config,
                        uint16_t photometric,
                        uint16_t orientation,
@@ -25,6 +26,7 @@ bool SetRequiredFields(TIFF* output,
            TIFFSetField(output, TIFFTAG_IMAGELENGTH, length) == 1 &&
            TIFFSetField(output, TIFFTAG_BITSPERSAMPLE, bits_per_sample) == 1 &&
            TIFFSetField(output, TIFFTAG_SAMPLESPERPIXEL, samples_per_pixel) == 1 &&
+           TIFFSetField(output, TIFFTAG_SAMPLEFORMAT, sample_format) == 1 &&
            TIFFSetField(output, TIFFTAG_PLANARCONFIG, planar_config) == 1 &&
            TIFFSetField(output, TIFFTAG_PHOTOMETRIC, photometric) == 1 &&
            TIFFSetField(output, TIFFTAG_ORIENTATION, orientation) == 1 &&
@@ -48,11 +50,13 @@ std::string JoinTiff(const std::string& output_name,
             return "Could not open input file: " + input_name;
         }
 
+        int read_status = 0;
         do {
             uint32_t width = 0;
             uint32_t length = 0;
             uint16_t bits_per_sample = 0;
             uint16_t samples_per_pixel = 0;
+            uint16_t sample_format = 0;
             uint16_t planar_config = 0;
             uint16_t photometric = 0;
             uint16_t orientation = 0;
@@ -63,6 +67,8 @@ std::string JoinTiff(const std::string& output_name,
                                       &bits_per_sample) != 1 ||
                 TIFFGetFieldDefaulted(input.get(), TIFFTAG_SAMPLESPERPIXEL,
                                       &samples_per_pixel) != 1 ||
+                TIFFGetFieldDefaulted(input.get(), TIFFTAG_SAMPLEFORMAT,
+                                      &sample_format) != 1 ||
                 TIFFGetFieldDefaulted(input.get(), TIFFTAG_PLANARCONFIG,
                                       &planar_config) != 1 ||
                 TIFFGetFieldDefaulted(input.get(), TIFFTAG_PHOTOMETRIC,
@@ -77,10 +83,25 @@ std::string JoinTiff(const std::string& output_name,
                 return "Invalid TIFF scanline size: " + input_name;
             }
             if (!SetRequiredFields(output.get(), width, length, bits_per_sample,
-                                   samples_per_pixel, planar_config, photometric,
-                                   orientation, page_number)) {
+                                   samples_per_pixel, sample_format, planar_config,
+                                   photometric, orientation, page_number)) {
                 return "Could not set TIFF tags for page " +
                        std::to_string(page_number);
+            }
+
+            if (photometric == PHOTOMETRIC_PALETTE) {
+                uint16_t* red = nullptr;
+                uint16_t* green = nullptr;
+                uint16_t* blue = nullptr;
+                if (TIFFGetField(input.get(), TIFFTAG_COLORMAP,
+                                 &red, &green, &blue) != 1) {
+                    return "Could not read TIFF color map from: " + input_name;
+                }
+                if (TIFFSetField(output.get(), TIFFTAG_COLORMAP,
+                                 red, green, blue) != 1) {
+                    return "Could not set TIFF color map for page " +
+                           std::to_string(page_number);
+                }
             }
 
             std::unique_ptr<unsigned char, decltype(&_TIFFfree)> buffer(
@@ -108,7 +129,12 @@ std::string JoinTiff(const std::string& output_name,
                        std::to_string(page_number);
             }
             ++page_number;
-        } while (TIFFReadDirectory(input.get()) == 1);
+            read_status = TIFFReadDirectory(input.get());
+        } while (read_status == 1);
+
+        if (read_status == 0 && TIFFCurrentDirOffset(input.get()) != 0) {
+            return "Could not read TIFF directory in: " + input_name;
+        }
     }
 
     return "";
